@@ -1,7 +1,4 @@
 # Xiaomi 15 Pro (`haotian`) — Mainline Linux Bring-up
-！！！含有vibe内容，过敏谨慎食用。
-
-!!! Contains vibe content, consume cautiously if you're sensitive.
 
 Mainline Linux (`7.2.10` based on `linux-sm8750-piano`) + Denial / Phonewave Wayland bring-up for the **Xiaomi 15 Pro** (`haotian`, model `2410DPN6CC`, Qualcomm Snapdragon 8 Elite / SM8750P).
 
@@ -17,20 +14,21 @@ Mainline Linux (`7.2.10` based on `linux-sm8750-piano`) + Denial / Phonewave Way
 | Subsystem | Hardware / Driver | Status | Notes |
 | --- | --- | --- | --- |
 | **Display** | Xiaomi O2 1440×3200 @ 120Hz 10bpc DSC 1.2 (`panel-xiaomi-o2`, DPU CMD mode) | Working | Native KMS, backlight, sleep/wake, IC-SPR RGB 4:4:4 accurate color, boot/shutdown fbcon (`TER16x32`) |
-| **GPU** | Adreno 830 (`msm` + `gen80000_zap.mbn`, Freedreno / Impeller GLES 3.2) | Working | Full Wayland hardware acceleration |
+| **GPU** | Adreno 830 (`msm` + `gen80000_zap.mbn`, Freedreno OpenGL 4.6 / Turnip Vulkan 1.4 / Impeller) | Working | Full Wayland hardware acceleration; includes `/usr/local/bin/hmcl` (`-Dprism.forceGPU=true`) so JavaFX/HMCL uses Adreno 830 `ES2Pipeline` |
 | **Touchscreen** | Synaptics S3910 SPI (`synaptics_tcm_spi`) | Working | Real RPMh `vreg_l12b_1p8` regulator |
 | **Wi-Fi 7** | WCN7860 / FastConnect 7900 (`ath12k_wifi7`, PCIe0 Gen3 x2) | Working | Built as `=m` (2.4/5 GHz verified) |
 | **Bluetooth & HID** | WCN7860 BT on `uart14` (`hci_qca`, `qcom,wcn7860-bt`) + `uhid`/`hidp` | Working | BLE + Classic BR/EDR, BT keyboards verified |
 | **Internal Speaker** | Dual Cirrus Logic `cs35l43` on `i2c_hub_0` (`0x40`/`0x42`), `SECONDARY_TDM_RX_0` | Working | `PARAM_ID_TDM_LANE_CFG` (Lane 1) + `MFC` topology + UCM2 (`HiFi.conf` disables bottom `B` amp by default due to hardware fault on bring-up unit) |
 | **ADSP / CDSP** | `qcom_q6v5_pas` (`remoteproc0`/`remoteproc1`) + FastRPC + Q6APM | Working | `adspslpi_mem` sized to `0x4580000` |
-| **Sensors** | `hexagonrpcd` + `steinerd` | Working | Accel, Gyro, Light, Orientation (`slot_suffix=_a` fallback under SunUEFI) |
-| **USB OTG & Gadget** | `dwc3` (`a600000.usb`, dual-role via `pmic_glink`) + `xiaomi_mca` external 5V boost | Working | Host mode (4.99V VBUS, USB mouse/HID verified) + Peripheral CDC Ethernet (`10.77.71.2`) & ACM serial |
-| **Battery & Charging** | TI `bq27z561` (`i2c5`) + `xiaomi_mca` + `pmic_glink` UCSI | Working | Blacklist `qcom_battmgr`; udev rule auto-arms `cc_toggle=1` and per-type safe current limits |
-| **Cellular / 5G Data** | SM8750 MPSS (`remoteproc0`) + IPA v5.5 (`3f40000.ipa` / `rmnet_ipa0`) + `qwes-bridge` + `dmail` | Working | Live 5G SA/4G data (`rmnet_data0`, QMAP v5); open-source `qwes-bridge` satisfies QTEE `IPFM` license checks (strictly RO RPMB + sandboxed `persist/data` copy) + `haotian-data-watchdog` |
-| **Camera (Ultrawide)** | Rear Ultrawide Samsung `S5KJN1` (`i2c8 @ 0x3d`, `CSIPHY2`, `PM8010M` + `BOB2`) via `qcom-camss` | Working | 12.5MP (`4080x3072`) 10-bit RAW Bayer + `braun` camera daemon JPEG capture verified |
+| **Sensors & Thermal/HWMON** | `hexagonrpcd` + `steinerd` + `libhaotian-steinerd-tcs3720.so` + `haotian_sensors.ko` (`cpu-thermal`, `coretemp`, `haotian_soc`, `adreno830` DRM GPU telemetry) + `libhaotian-resources-gpu.so` | Working | Accel, Gyro, Compass, Orientation, real TCS3720 IR Proximity & under-display Ambient Light; plus out-of-tree kernel module `haotian_sensors.ko` aggregating SM8750 TSENS into standard `cpu-thermal`, per-core `coretemp` (Core 0–7), 12-zone `haotian_soc`, and Adreno 830 DRM sysfs/hwmon telemetry (`gpu_busy_percent`, `mem_info_vram_used/total`, `freq1_input`, `temp1_input`), paired with `lscpu`/`udevadm` LPDDR5X-8533 RAM enrichment, GNOME Resources GPU compatibility shim, and `haotian-sensors` CLI |
+| **USB OTG & Gadget** | `dwc3` (`a600000.usb`, dual-role via `pmic_glink`) + `xiaomi_mca` external 5V boost | Working | Host mode (4.99V VBUS, USB mouse/HID/hub) + Peripheral CDC Ethernet (`10.77.71.2`, `MaxPower=500mA`) & ACM serial; includes desktop & CLI `haotian-usb-mode` manual switcher (`device`/`charge`/`host`/`data-only` + 9V PD & `cc_toggle` switches) |
+| **Battery & Charging** | TI `bq27z561` (`i2c5`) + `xiaomi_mca` + `pmic_glink` UCSI | Working | Blacklist `qcom_battmgr`, enable `xiaomi_mca` `charge_policy=1 charge_current=1 hv_charge=1` (simultaneous PC USB + charging & 5V/9V PD thermal-safe charging) |
+| **Cellular / 5G Data & SMS** | SM8750 MPSS (`remoteproc0`) + IPA v5.5 (`3f40000.ipa` / `rmnet_ipa0`) + `qwes-bridge` + `dmail` + `libhaotian-dmail-nr5g.so` | Working | Live 5G SA/4G data (`rmnet_data0`, QMAP v5), live 5G NR signal bars + UTF-8 CJK operator name, transparent 4G CSFB-for-SMS on 5G SA (auto-restores 5G SA without dropping data); open-source `qwes-bridge` satisfies QTEE `IPFM` license checks (strictly RO RPMB + sandboxed `persist/data` copy) + `haotian-data-watchdog` |
+| **Camera (Rear Ultrawide & Front)** | Rear Ultrawide Samsung `S5KJN1` (`i2c8 @ 0x3d`, `CSIPHY2`) + Front OmniVision `OV32B40` (`i2c9 @ 0x10`, `CSIPHY4`, `PM8010M L1M/L3M/L5M`) via `qcom-camss` + `braun` ISP | Working | Rear 12.5MP (`4080x3072` 0.6x ultrawide) + Front 32MP Quad-Bayer 2×2 binned (`3264x2448` RAW10 `SBGGR10` @ 30fps / `3264x1836` @ 60fps via `haotian_front_cam_dtbo.ko` + `ov32b40.ko`); **both** cameras have full `braun` ISP sensor profiles & optical calibrations (AWB locus, 5-CCT 3×3 CCM, 3-CCT 17×13 LSC), full runtime/system-sleep PM (CAMSS ISP, all `cam_cc_*_gdsc` domains, all 7 PM8010M LDOs, and MCLKs power off cleanly ~1s after idle), and work in both Denial Camera and DroidLoom Android container |
 | **Buttons & Flash LED** | Power / VolDown / VolUp + `pm8550_flash` (`white:flash-0`, `yellow:flash-1`) | Working | Full key events & sysfs LED class |
-| **CPUfreq / Thermal / RTC** | `schedutil`, 58 thermal zones, `/dev/rtc0` | Working | — |
-| **Main/Tele/Front Cameras, Internal Mic, Haptics, VoLTE** | `OVX9000` / `IMX858` / `OV32B40`, VA DMIC, `cs40l26@43` | WIP / Untested | No mainline sensor drivers yet for OVX9000/IMX858 |
+| **CPUfreq / Power Profiles / Thermal / RTC** | `schedutil`/`performance` + `haotian-power-profilesd` (`org.freedesktop.UPower.PowerProfiles`), 58 thermal zones, `/dev/rtc0` | Working | Pull-down quick settings toggle for `power-saver` / `balanced` / `performance` (maxed `performance` unlocks SM8750 4.32 GHz boost, locks Oryon-M @ 3.53 GHz, Oryon-L @ 4.32 GHz, Adreno 830 GPU @ 1.10 GHz, and UFS 4.0 @ 403 MHz for cooling clips) |
+| **CJK Display, Mobile OSK & Dual-Boot / DroidLoom** | Fontconfig SC (`64-haotian-cjk-sc.conf`) + `fcitx5`/Rime `haotian_osk_autocap.lua` + `libhaotian-denial-ime.so`, `haotian-dualboot` (Polkit + GTK4), `haotian-droidloom-patch` + `libhaotian_vk_proxy.so` | Working | Native touch-tappable Simplified Chinese IME candidate bar docked above Denial mobile OSK (with color emoji, DroidLoom scale compensation, and auto-focused Android editor OSK pop-up fix for Bilibili/etc.), 1-click reboot back to Android, upgrade-persistent DroidLoom `ro.product.*` spoof, `hide_error_dialogs=1` anti-focus-hijack, and Turnip Vulkan ICD proxy fixing WeChat `libflutter.so` duplicate binary `VkSemaphore` wait deadlocks |
+| **Main/Tele Rear Cameras, Internal Mic, Haptics, VoLTE** | `OVX9000` / `IMX858`, VA DMIC, `cs40l26@43` | WIP / Untested | No mainline sensor drivers yet for OVX9000/IMX858 |
 
 ---
 
@@ -69,29 +67,82 @@ xiaomi-15-pro-mainline/
 │           └── HiFi.conf
 ├── rootfs/
 │   ├── etc/
+│   │   ├── braun/
+│   │   │   ├── ov32b40.toml                   # Front camera OV32B40 braun ISP calibration (7-pt AWB locus, 5-CCT CCM, 3-CCT 17x13 LSC)
+│   │   │   └── s5kjn1.toml                    # Rear ultrawide S5KJN1 braun ISP calibration (8-pt AWB locus, 5-CCT CCM, 3-CCT 17x13 LSC)
+│   │   ├── dbus-1/system.d/org.haotian.PowerProfiles.conf
 │   │   ├── dmail/device.toml                  # dmail IPA v5.5 / QMAP v5 endpoint mapping
-│   │   ├── modprobe.d/haotian-battmgr.conf    # Blacklist qcom_battmgr
+│   │   ├── fonts/conf.d/64-haotian-cjk-sc.conf # Prefer Simplified Chinese (Noto Sans CJK SC / Source Han Sans CN)
+│   │   ├── modprobe.d/
+│   │   │   ├── haotian-battmgr.conf           # Blacklist qcom_battmgr & enable xiaomi_mca charge_policy/charge_current/hv_charge
+│   │   │   └── haotian-front-cam.conf         # softdep qcom_camss pre: haotian_front_cam_dtbo ov32b40
+│   │   ├── pacman.d/hooks/99-haotian-droidloom.hook # Re-apply DroidLoom compat patch on droidloom-* upgrades
+│   │   ├── polkit-1/rules.d/
+│   │   │   ├── 49-haotian-dualboot.rules      # Allow local wheel user to switch back to Android without PAM prompt
+│   │   │   └── 49-haotian-usbmode.rules
+│   │   ├── skel/                              # Default fcitx5 + Rime (haotian_osk_autocap.lua) + classicui SC font config
 │   │   ├── modules-load.d/
 │   │   │   ├── haotian-bt-hid.conf            # uhid, hidp, rfcomm, bnep
 │   │   │   ├── haotian-droidloom.conf         # configs (/proc/config.gz), system_heap
-│   │   │   └── haotian-ipa.conf               # Autoload ipa.ko before modem boot
+│   │   │   ├── haotian-front-cam.conf         # Autoload haotian_front_cam_dtbo & ov32b40
+│   │   │   ├── haotian-ipa.conf               # Autoload ipa.ko before modem boot
+│   │   │   └── haotian-sensors.conf           # Autoload haotian_sensors.ko (cpu-thermal/coretemp/haotian_soc)
+│   │   ├── sensors.d/haotian.conf             # Clean lm_sensors labels for BQ27Z561, USB, and Wi-Fi 7
 │   │   ├── systemd/system/
 │   │   │   ├── qwes-bridge.service
 │   │   │   ├── haotian-modem-init.service
 │   │   │   ├── haotian-data-watchdog.service
+│   │   │   ├── haotian-power-profiles.service # Native SM8750 UPower.PowerProfiles D-Bus daemon
+│   │   │   ├── haotian-usb-mode.service       # Restore USB mode & MaxPower=500mA at boot
+│   │   │   ├── denial.service.d/haotian-ime.conf # Preload mobile IME popup bridge into deniald
 │   │   │   ├── dmail.service.d/haotian.conf
+│   │   │   ├── droidloomd.service.d/haotian.conf
+│   │   │   ├── steinerd.service.d/haotian.conf
 │   │   │   ├── hexagonrpcd-stock-sensors.service.d/haotian.conf
 │   │   │   ├── rmtfs.service.d/haotian-log.conf
 │   │   │   └── tqftpserv.service.d/haotian-log.conf
 │   │   ├── tmpfiles.d/haotian-drm-quiet.conf  # Silence 120Hz DRM debug spam
 │   │   └── udev/rules.d/90-haotian-usb-charge.rules
+│   ├── usr/share/
+│   │   ├── applications/
+│   │   │   ├── haotian-switch-android.desktop
+│   │   │   └── haotian-usb-mode.desktop
+│   │   ├── braun/sensors/
+│   │   │   ├── ov32b40.toml                   # OV32B40 sensor black/white level & Q8 analogue gain model for braun ISP
+│   │   │   └── s5kjn1.toml                    # S5KJN1 sensor black/white level & gain model for braun ISP
+│   │   └── polkit-1/actions/
+│   │       ├── org.haotian.dualboot.policy
+│   │       └── org.haotian.usbmode.policy
+│   ├── usr/local/bin/
+│   │   ├── dmailctl                           # Wrapper enabling 5G NR signal, CJK operator & 5G SA SMS CSFB shim
+│   │   ├── haotian-dualboot                   # Native GTK4/Libadwaita & CLI 1-click reboot-to-Android switcher
+│   │   ├── haotian-sensors                    # One-screen Xiaomi 15 Pro thermal, GPU, memory, power, clock & steinerd readout
+│   │   ├── hmcl                               # Wrapper enabling JavaFX Adreno 830 ES2Pipeline (-Dprism.forceGPU=true)
+│   │   ├── lscpu                              # Enriches SM8750 model name, sockets (1) & physical cores (8) for Resources/CLI
+│   │   ├── powerprofilesctl                   # Minimal CLI wrapper for org.freedesktop.UPower.PowerProfiles
+│   │   ├── resources                          # GNOME Resources wrapper loading Adreno 830 name & 2-digit hwmon shim
+│   │   ├── udevadm                            # Transparent wrapper providing LPDDR5X-8533 DMI memory properties on ARM64
+│   │   └── haotian-usb-mode                   # GTK4/Libadwaita GUI + CLI manual USB & charging switcher
+│   ├── usr/local/share/dbus-1/services/
+│   │   └── org.gnome.Resources.service        # Ensures D-Bus activation launches /usr/local/bin/resources
+│   ├── usr/local/src/
+│   │   ├── haotian-denial-ime/                # Open-source Denial mobile shell IME popup & auto-focus OSK bridge (haotian_denial_ime.c)
+│   │   ├── haotian-dmail-nr5g/                # Open-source QMI NAS+WMS 5G SA signal, UTF-16LE operator & SMS 4G CSFB shim
+│   │   ├── haotian-droidloom/                 # Open-source DroidLoom init wrapper (haotian_android_init.c) & Turnip Vulkan ICD proxy (haotian_vk_proxy.c)
+│   │   ├── haotian-front-cam/                 # Open-source OV32B40 V4L2 driver (ov32b40.c) & live DT overlay loader (haotian_front_cam_dtbo.c + haotian-front-cam.dts)
+│   │   ├── haotian-power-profiles/            # Open-source SM8750 sd-bus PowerProfiles daemon (haotian_power_profiles.c)
+│   │   ├── haotian-sensors/                   # Open-source SM8750 thermal/hwmon/GPU kernel module (haotian_sensors.c) & Resources shim (haotian-resources-gpu.c)
+│   │   └── haotian-steinerd-tcs3720/          # Open-source QMI SSC TCS3720 proximity_hw + ALS lux/OLED-bleed shim
 │   └── usr/local/libexec/
 │       ├── haotian-data-watchdog              # 3-stage 5G recovery + 4G fallback watchdog
 │       ├── haotian-dds-fix                    # QMI DSD 0x004E switch to Primary DDS (1)
+│       ├── haotian-droidloom-patch            # Upgrade-proof DroidLoom cell.json / real-init sync script
+│       ├── haotian-dualboot-helper            # SHA-256 verified boot_a switcher helper
 │       ├── haotian-modem-init                 # Ordered IPA -> qwes-bridge -> rmtfs -> remoteproc0 -> DDS
 │       ├── haotian-stock-sensors              # SunUEFI slot_suffix=_a sensor helper
 │       ├── haotian-tee-sync                   # One-time RO copy of persist/data to /var/lib/haotian-tee/
-│       └── haotian-usb-charge                 # Xiaomi MCA cc_toggle & per-charger safe current limits
+│       ├── haotian-usb-charge                 # udev sync hook respecting saved USB mode/charging config
+│       └── haotian-usb-mode-helper            # Privileged USB role/UDC/cc_toggle/charging helper
 └── scripts/
     ├── apply-patches.sh                       # Apply all 7 patches to linux-sm8750-piano
     ├── build-boot.sh                          # Package Image + DTB + initrd into boot.img via SunUEFI
@@ -119,8 +170,9 @@ xiaomi-15-pro-mainline/
    - Without QTEE `IPFM (UID 119)` + QRTR Service `1059` (`0x423`), the modem crashes ~2–5 minutes after boot with `Smart Transmit License Check Failure`.
    - `modem/qwes-bridge/qwes_bridge.c` is a standalone open-source C daemon (standard Linux UAPI only) providing strictly **Read-Only UFS RPMB** (`0x2000`, write opcodes hard-blocked) and sandboxed FS/GPFS under `/var/lib/haotian-tee/`.
 
-5. **Rear Ultrawide Camera (`sm8750-xiaomi-haotian-camera.dtsi`)**:
-   - Uses `qcom,sm8750-camss`, `&gpi_dma2`, `&i2c8` (`0x3d`), `PM8010M` (`L2M/L4M/L6M/L7M`), and `PM8550 BOB2` (`3.0V–3.296V`, `regulator-always-on`). `vreg_l3i_0p88` is kept `regulator-always-on` so camera power-down never drops UFS QREF.
+5. **Rear Ultrawide & Front Cameras (`sm8750-xiaomi-haotian-camera.dtsi` & `haotian-front-cam/`)**:
+   - Rear ultrawide (`S5KJN1`) uses `qcom,sm8750-camss`, `&gpi_dma2`, `&i2c8` (`0x3d`), `CSIPHY2`, `PM8010M` (`L2M/L4M/L6M/L7M`), and `PM8550 BOB2` (`3.0V–3.296V`, `regulator-always-on`). `vreg_l3i_0p88` is kept `regulator-always-on` so camera power-down never drops UFS QREF.
+   - Front camera (`OV32B40`, 32MP Quad-Bayer 2×2 binned to `3264×2448` RAW10 `SBGGR10` @ 30fps over 4-lane MIPI D-PHY @ 842.4 MHz) uses `&i2c9` (`0x10`, `gpio4/5`), `CAM_BIST_MCLK_CC_MCLK4_CLK` (`gpio93`, 19.2 MHz), `gpio7` reset, `PM8010M` (`L1M/L3M/L5M`), and `CSIPHY4` -> `CSID0` -> `VFE0_RDI0` -> `braun` ISP (`/usr/share/braun/sensors/ov32b40.toml` + `/etc/braun/ov32b40.toml`). Loaded at boot without reflashing `boot.img` via `haotian_front_cam_dtbo.ko` + `ov32b40.ko` (`softdep qcom_camss pre:`).
 
 ---
 
