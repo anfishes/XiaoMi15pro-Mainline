@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Xiaomi 15 Pro (haotian) Dual-Boot Switcher (Linux <-> Android)."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+HELPER = "/usr/local/libexec/haotian-dualboot-helper"
+LABELS = {"android": "Android", "linux": "主线 Linux"}
+
+
+def _confirm_gtk4(title: str, body: str, ok_label: str) -> bool | None:
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+        try:
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw
+            use_adw = True
+        except Exception:
+            use_adw = False
+
+        result = {"ok": False}
+
+        def on_activate(app):
+            win = (Adw.ApplicationWindow(application=app) if use_adw
+                   else Gtk.ApplicationWindow(application=app))
+            win.set_title(title)
+            win.set_default_size(360, 200)
+            win.set_resizable(False)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            outer.set_margin_top(24)
+            outer.set_margin_bottom(24)
+            outer.set_margin_start(20)
+            outer.set_margin_end(20)
+
+            lbl_title = Gtk.Label(label=title, xalign=0)
+            lbl_title.add_css_class("title-2")
+            lbl_title.set_wrap(True)
+            outer.append(lbl_title)
+
+            lbl_body = Gtk.Label(label=body, xalign=0)
+            lbl_body.set_wrap(True)
+            outer.append(lbl_body)
+
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            btn_box.set_homogeneous(True)
+            btn_box.set_margin_top(8)
+
+            btn_cancel = Gtk.Button(label="取消")
+            btn_cancel.connect("clicked", lambda *_: win.close())
+            btn_box.append(btn_cancel)
+
+            btn_ok = Gtk.Button(label=ok_label)
+            btn_ok.add_css_class("suggested-action")
+            def on_ok(*_):
+                result["ok"] = True
+                win.close()
+            btn_ok.connect("clicked", on_ok)
+            btn_box.append(btn_ok)
+
+            outer.append(btn_box)
+            if use_adw:
+                win.set_content(outer)
+            else:
+                win.set_child(outer)
+            win.present()
+
+        app = (Adw.Application(application_id="org.haotian.DualBoot") if use_adw
+               else Gtk.Application(application_id="org.haotian.DualBoot"))
+        app.connect("activate", on_activate)
+        app.run([])
+        return result["ok"]
+    except Exception:
+        return None
+
+
+def _show_error_gtk4(msg: str) -> bool:
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+        try:
+            gi.require_version("Adw", "1")
+            from gi.repository import Adw
+            use_adw = True
+        except Exception:
+            use_adw = False
+
+        def on_activate(app):
+            win = (Adw.ApplicationWindow(application=app) if use_adw
+                   else Gtk.ApplicationWindow(application=app))
+            win.set_title("双系统切换失败")
+            win.set_default_size(360, 180)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            outer.set_margin_top(24)
+            outer.set_margin_bottom(24)
+            outer.set_margin_start(20)
+            outer.set_margin_end(20)
+
+            lbl_title = Gtk.Label(label="双系统切换失败", xalign=0)
+            lbl_title.add_css_class("title-2")
+            outer.append(lbl_title)
+
+            lbl_body = Gtk.Label(label=msg, xalign=0)
+            lbl_body.set_wrap(True)
+            lbl_body.set_selectable(True)
+            outer.append(lbl_body)
+
+            btn = Gtk.Button(label="关闭")
+            btn.connect("clicked", lambda *_: win.close())
+            outer.append(btn)
+
+            if use_adw:
+                win.set_content(outer)
+            else:
+                win.set_child(outer)
+            win.present()
+
+        app = (Adw.Application(application_id="org.haotian.DualBootError") if use_adw
+               else Gtk.Application(application_id="org.haotian.DualBootError"))
+        app.connect("activate", on_activate)
+        app.run([])
+        return True
+    except Exception:
+        return False
+
+
+def confirm_desktop(target: str, reboot: bool) -> bool:
+    label = LABELS[target]
+    title = f"切换到 {label}"
+    body = (
+        f"即将将 boot_a 切换为 {label}（写入前与写入后均会校验 SHA-256）。\n"
+        + ("确认后将立即重启手机，请先保存当前工作。" if reboot else "切换后将在下次重启时生效。")
+    )
+    ok_label = f"确认重启到 {label}" if reboot else f"切换到 {label}"
+
+    res = _confirm_gtk4(title, body, ok_label)
+    if res is not None:
+        return res
+
+    if shutil.which("zenity"):
+        r = subprocess.run(["zenity", "--question", f"--title={title}", f"--text={body}"])
+        return r.returncode == 0
+
+    if shutil.which("kdialog"):
+        r = subprocess.run(["kdialog", "--title", title, "--yesno", body])
+        return r.returncode == 0
+
+    return True
+
+
+def show_error(msg: str, desktop: bool) -> None:
+    print(msg, file=sys.stderr)
+    if not desktop:
+        return
+    if _show_error_gtk4(msg):
+        return
+    if shutil.which("zenity"):
+        subprocess.run(["zenity", "--error", "--title=双系统切换失败", f"--text={msg}"])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="小米 15 Pro 双系统切换工具")
+    ap.add_argument("action", choices=("status", "android", "linux"))
+    ap.add_argument("--reboot", action="store_true", help="切换完成后立即重启")
+    ap.add_argument("--desktop", action="store_true", help="弹出图形确认框")
+    args = ap.parse_args()
+
+    if args.action != "status" and args.desktop:
+        if not confirm_desktop(args.action, args.reboot):
+            return 0
+
+    cmd = [HELPER, args.action]
+    if args.reboot:
+        cmd.append("--reboot")
+
+    if os.geteuid() != 0:
+        if args.desktop and shutil.which("pkexec"):
+            cmd = ["pkexec"] + cmd
+        elif shutil.which("sudo"):
+            cmd = ["sudo"] + cmd
+
+    proc = subprocess.run(cmd, capture_output=args.desktop, text=True)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"退出码 {proc.returncode}").strip()
+        show_error(err, args.desktop)
+        return proc.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

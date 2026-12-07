@@ -1,0 +1,127 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Xiaomi 15 Pro (haotian / SM8750) Front Camera (OV32B40) live DT overlay.
+ *
+ * Uses explicit sentinel phandles (0x50000001..0x50000006) patched at load
+ * time by haotian_front_cam_dtbo.ko from the live device tree so no
+ * base-DTB /__symbols__ table is required.
+ */
+
+/ {
+	/* Fragment 0: add front camera & i2c9 pinctrl states under &tlmm */
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@f100000";
+		__overlay__ {
+			cam_i2c9: cam-i2c9-state {
+				pins = "gpio4", "gpio5";
+				function = "qup2_se1";
+				drive-strength = <2>;
+				bias-disable;
+			};
+
+			cam_i2c9_sleep: cam-i2c9-sleep-state {
+				pins = "gpio4", "gpio5";
+				function = "gpio";
+				drive-strength = <2>;
+				bias-pull-down;
+			};
+
+			cam_front: cam-front-state {
+				mclk-pins {
+					pins = "gpio93";
+					function = "cam_aon_mclk4";
+					drive-strength = <2>;
+					bias-disable;
+				};
+
+				reset-pins {
+					pins = "gpio7";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-disable;
+				};
+			};
+
+			cam_front_sleep: cam-front-sleep-state {
+				mclk-pins {
+					pins = "gpio93";
+					function = "cam_aon_mclk4";
+					drive-strength = <2>;
+					bias-pull-down;
+				};
+
+				reset-pins {
+					pins = "gpio7";
+					function = "gpio";
+					drive-strength = <2>;
+					bias-pull-down;
+					output-low;
+				};
+			};
+		};
+	};
+
+	/* Fragment 1: add CSIPHY4 endpoint under &camss/ports */
+	fragment@1 {
+		target-path = "/soc@0/isp@ad27000/ports";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@4 {
+				reg = <4>;
+
+				csiphy4_ep: endpoint {
+					data-lanes = <0 1 2 3>;
+					remote-endpoint = <&cam_front_ep>;
+				};
+			};
+		};
+	};
+
+	/* Fragment 2: enable &i2c9 (qupv3_se9_i2c) and add OV32B40 @ 0x10 */
+	fragment@2 {
+		target-path = "/soc@0/geniqup@8c0000/i2c@884000";
+		__overlay__ {
+			status = "okay";
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&cam_i2c9>;
+			pinctrl-1 = <&cam_i2c9_sleep>;
+			clock-frequency = <1000000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			camera_front: camera@10 {
+				compatible = "ovti,ov32b40";
+				reg = <0x10>;
+				/* PH_CAMCC = 0x50000002, CAM_CC_TITAN_TOP_GDSC = 0 */
+				power-domains = <0x50000002 0>;
+				/* PH_MCLKCC = 0x50000003, CAM_BIST_MCLK_CC_MCLK4_CLK = 8 */
+				clocks = <0x50000003 8>;
+				assigned-clocks = <0x50000003 8>;
+				assigned-clock-rates = <19200000>;
+				/* PH_TLMM = 0x50000001, gpio7, GPIO_ACTIVE_LOW = 1 */
+				reset-gpios = <0x50000001 7 1>;
+				pinctrl-names = "default", "sleep";
+				pinctrl-0 = <&cam_front>;
+				pinctrl-1 = <&cam_front_sleep>;
+				/* PH_L1M=0x50000004 (1.104V), PH_L3M=0x50000005 (2.8V), PH_L5M=0x50000006 (1.8V) */
+				dvdd-supply = <0x50000004>;
+				avdd-supply = <0x50000005>;
+				vddio-supply = <0x50000006>;
+				orientation = <0>;
+				rotation = <90>;
+
+				port {
+					cam_front_ep: endpoint {
+						data-lanes = <1 2 3 4>;
+						link-frequencies = /bits/ 64 <842400000>;
+						remote-endpoint = <&csiphy4_ep>;
+					};
+				};
+			};
+		};
+	};
+};

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Privileged boot_a switcher for Xiaomi 15 Pro (haotian).
+# Verifies SHA-256 before flashing AND verifies readback SHA-256 after flashing.
+set -euo pipefail
+
+STORE="/var/lib/haotian-dualboot"
+BOOT_DEV="/dev/disk/by-partlabel/boot_a"
+
+usage() {
+    echo "Usage: $0 {status|android|linux} [--reboot]" >&2
+    exit 2
+}
+
+[ $# -ge 1 ] || usage
+ACTION="$1"
+shift
+REBOOT=0
+for arg in "$@"; do
+    case "$arg" in
+        --reboot) REBOOT=1 ;;
+        *) usage ;;
+    esac
+done
+
+if [ ! -b "$BOOT_DEV" ]; then
+    echo "ERROR: $BOOT_DEV not found." >&2
+    exit 1
+fi
+
+check_current() {
+    local cur_linux="no" cur_android="no"
+    if [ -f "$STORE/boot-linux.img" ] && [ -f "$STORE/boot-linux.sha256" ]; then
+        local sz expected actual
+        sz=$(stat -c%s "$STORE/boot-linux.img")
+        expected=$(awk '{print $1}' "$STORE/boot-linux.sha256")
+        actual=$(head -c "$sz" "$BOOT_DEV" | sha256sum | awk '{print $1}')
+        [ "$actual" = "$expected" ] && cur_linux="yes"
+    fi
+    if [ -f "$STORE/boot-android.img" ] && [ -f "$STORE/boot-android.sha256" ]; then
+        local sz expected actual
+        sz=$(stat -c%s "$STORE/boot-android.img")
+        expected=$(awk '{print $1}' "$STORE/boot-android.sha256")
+        actual=$(head -c "$sz" "$BOOT_DEV" | sha256sum | awk '{print $1}')
+        [ "$actual" = "$expected" ] && cur_android="yes"
+    fi
+    if [ "$cur_linux" = "yes" ]; then
+        echo "current=linux"
+    elif [ "$cur_android" = "yes" ]; then
+        echo "current=android"
+    else
+        echo "current=unknown"
+    fi
+    echo "has_android=$([ -f "$STORE/boot-android.img" ] && echo yes || echo no)"
+    echo "has_linux=$([ -f "$STORE/boot-linux.img" ] && echo yes || echo no)"
+}
+
+flash_target() {
+    local target="$1"
+    local img="$STORE/boot-${target}.img"
+    local sha_file="$STORE/boot-${target}.sha256"
+
+    if [ ! -f "$img" ]; then
+        echo "ERROR: Boot image missing: $img" >&2
+        exit 1
+    fi
+
+    local sz expected actual readback
+    sz=$(stat -c%s "$img")
+    if [ "$sz" -lt 1048576 ] || [ "$sz" -gt 104857600 ]; then
+        echo "ERROR: Refusing suspicious boot image size: $sz bytes" >&2
+        exit 1
+    fi
+
+    if [ -f "$sha_file" ]; then
+        expected=$(awk '{print $1}' "$sha_file")
+        actual=$(sha256sum "$img" | awk '{print $1}')
+        if [ "$actual" != "$expected" ]; then
+            echo "ERROR: SHA-256 mismatch for $img (expected $expected, got $actual)!" >&2
+            exit 1
+        fi
+    else
+        expected=$(sha256sum "$img" | awk '{print $1}')
+    fi
+
+    echo "==> Flashing $img ($sz bytes) to $BOOT_DEV ..."
+    dd if="$img" of="$BOOT_DEV" bs=4M conv=fsync status=none
+    sync
+
+    echo "==> Verifying readback SHA-256..."
+    readback=$(head -c "$sz" "$BOOT_DEV" | sha256sum | awk '{print $1}')
+    if [ "$readback" != "$expected" ]; then
+        echo "ERROR: Readback SHA-256 mismatch! ($readback != $expected). NOT rebooting!" >&2
+        exit 1
+    fi
+    echo "OK: boot_a switched to ${target} (SHA-256 verified)."
+
+    if [ "$REBOOT" -eq 1 ]; then
+        echo "==> Rebooting into ${target}..."
+        systemctl reboot
+    fi
+}
+
+case "$ACTION" in
+    status) check_current ;;
+    android|linux) flash_target "$ACTION" ;;
+    *) usage ;;
+esac

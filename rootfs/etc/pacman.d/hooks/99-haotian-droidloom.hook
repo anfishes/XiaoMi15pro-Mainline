@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = droidloom-runtime
+Target = droidloom-image
+Target = droidloom-base
+Target = droidloom-gapps
+
+[Action]
+Description = Preserving Xiaomi 15 Pro (haotian) Droidloom compatibility patches...
+When = PostTransaction
+Exec = /usr/local/libexec/haotian-droidloom-patch

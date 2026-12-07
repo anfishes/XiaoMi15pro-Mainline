@@ -1,0 +1,31 @@
+#!/bin/sh
+# Minimal powerprofilesctl CLI wrapper talking to org.freedesktop.UPower.PowerProfiles
+set -eu
+
+SVC="org.freedesktop.UPower.PowerProfiles"
+OBJ="/org/freedesktop/UPower/PowerProfiles"
+
+cmd="${1:-get}"
+case "$cmd" in
+    get)
+        busctl get-property "$SVC" "$OBJ" "$SVC" ActiveProfile | sed -E 's/^s "(.*)"$/\1/'
+        ;;
+    set)
+        [ $# -ge 2 ] || { echo "Usage: powerprofilesctl set <power-saver|balanced|performance>" >&2; exit 2; }
+        busctl set-property "$SVC" "$OBJ" "$SVC" ActiveProfile s "$2"
+        ;;
+    list)
+        cur=$(busctl get-property "$SVC" "$OBJ" "$SVC" ActiveProfile | sed -E 's/^s "(.*)"$/\1/')
+        for p in performance balanced power-saver; do
+            if [ "$p" = "$cur" ]; then
+                printf "* %s:\n    CpuDriver:  cpufreq\n    Driver:     haotian-sm8750\n\n" "$p"
+            else
+                printf "  %s:\n    CpuDriver:  cpufreq\n    Driver:     haotian-sm8750\n\n" "$p"
+            fi
+        done
+        ;;
+    *)
+        echo "Usage: powerprofilesctl [get|set <profile>|list]" >&2
+        exit 2
+        ;;
+esac

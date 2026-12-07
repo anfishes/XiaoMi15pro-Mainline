@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""Xiaomi 15 Pro (haotian) USB Mode & Charging Control (CLI + GTK4/Adwaita GUI)."""
+import argparse
+import glob
+import os
+import subprocess
+import sys
+import threading
+
+HELPER = "/usr/local/libexec/haotian-usb-mode-helper"
+STATE_FILE = "/var/lib/haotian-usb/config"
+PSY_MCA = "/sys/class/power_supply/xiaomi-mca-usb"
+PSY_BATT = "/sys/class/power_supply/bq27z561-0"
+MCA_PARAM = "/sys/module/xiaomi_mca/parameters"
+ROLE_FILE = "/sys/class/usb_role/a600000.usb-role-switch/role"
+TYPEC_DIR = "/sys/class/typec/port0"
+GADGET_DIR = "/sys/kernel/config/usb_gadget/phone"
+
+MODES = [
+    (
+        "device",
+        "充电 + 连接电脑（默认）",
+        "同时开启 USB 网卡/串口与智能充电，禁用反向供电",
+    ),
+    (
+        "charge",
+        "仅充电模式（断开数据）",
+        "断开 USB 数据连接，纯受电端，充电宝/快充头兼容性最佳",
+    ),
+    (
+        "host",
+        "USB OTG 主机模式",
+        "开启 5V OTG 升压与主机控制器，用于鼠标/键盘/U盘/扩展坞",
+    ),
+    (
+        "data-only",
+        "仅连接电脑（暂停主动充电）",
+        "保持 USB 电脑连接，限流至低功耗待机以降低发热",
+    ),
+]
+
+
+def read_text(path: str, default: str = "") -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def read_int(path: str, default: int = 0) -> int:
+    try:
+        return int(read_text(path, str(default)))
+    except ValueError:
+        return default
+
+
+def read_bool_param(name: str, default: bool = False) -> bool:
+    v = read_text(f"{MCA_PARAM}/{name}")
+    if v in ("1", "Y", "y", "true"):
+        return True
+    if v in ("0", "N", "n", "false"):
+        return False
+    return default
+
+
+def read_saved_config() -> dict:
+    cfg = {"MODE": "device", "HV_CHARGE": "1", "CC_TOGGLE": "0"}
+    raw = read_text(STATE_FILE)
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            cfg[k.strip()] = v.strip()
+    return cfg
+
+
+def list_host_usb_devices() -> list[str]:
+    devices = []
+    for dev in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        base = os.path.basename(dev)
+        if ":" in base or base.startswith("usb"):
+            continue
+        vid = read_text(f"{dev}/idVendor")
+        pid = read_text(f"{dev}/idProduct")
+        if not vid:
+            continue
+        prod = read_text(f"{dev}/product") or read_text(f"{dev}/manufacturer") or "USB Device"
+        devices.append(f"{prod} ({vid}:{pid})")
+    return devices
+
+
+def collect_status() -> dict:
+    cfg = read_saved_config()
+    role = read_text(ROLE_FILE, "unknown")
+    udc = read_text(f"{GADGET_DIR}/UDC", "")
+    max_power = read_int(f"{GADGET_DIR}/configs/c.1/MaxPower", 0)
+    cc_toggle = read_int(f"{PSY_MCA}/cc_toggle", 0)
+    otg_boost = read_int(f"{PSY_MCA}/otg_boost_status", 0)
+    otg_plugin = read_int(f"{PSY_MCA}/otg_plugin", 0)
+    online = read_int(f"{PSY_MCA}/online", 0)
+    ctype = read_text(f"{PSY_MCA}/charger_type", "Unknown")
+    usb_v = read_int(f"{PSY_MCA}/voltage_now", 0) / 1e6
+    usb_i = read_int(f"{PSY_MCA}/current_now", 0) / 1e3
+    icl = read_int(f"{PSY_MCA}/input_current_limit", 0) / 1e3
+
+    batt_cap = read_int(f"{PSY_BATT}/capacity", -1)
+    batt_stat = read_text(f"{PSY_BATT}/status", "Unknown")
+    batt_v = read_int(f"{PSY_BATT}/voltage_now", 0) / 1e6
+    batt_i = read_int(f"{PSY_BATT}/current_now", 0) / 1e3
+    batt_temp = read_int(f"{PSY_BATT}/temp", 0) / 10.0
+    batt_w = batt_v * (batt_i / 1000.0)
+
+    typec_pr = read_text(f"{TYPEC_DIR}/power_role", "")
+    typec_dr = read_text(f"{TYPEC_DIR}/data_role", "")
+    charge_policy = read_bool_param("charge_policy", False)
+    hv_charge = read_bool_param("hv_charge", False)
+
+    # Infer effective mode from live state (falling back to saved mode)
+    if role == "host":
+        live_mode = "host"
+    elif not udc:
+        live_mode = "charge"
+    elif not charge_policy:
+        live_mode = "data-only"
+    else:
+        live_mode = "device"
+
+    return {
+        "saved_mode": cfg.get("MODE", "device"),
+        "live_mode": live_mode,
+        "role": role,
+        "udc": udc,
+        "max_power": max_power,
+        "cc_toggle": cc_toggle,
+        "otg_boost": otg_boost,
+        "otg_plugin": otg_plugin,
+        "online": online,
+        "ctype": ctype,
+        "usb_v": usb_v,
+        "usb_i": usb_i,
+        "icl": icl,
+        "batt_cap": batt_cap,
+        "batt_stat": batt_stat,
+        "batt_v": batt_v,
+        "batt_i": batt_i,
+        "batt_temp": batt_temp,
+        "batt_w": batt_w,
+        "typec_pr": typec_pr,
+        "typec_dr": typec_dr,
+        "charge_policy": charge_policy,
+        "hv_charge": hv_charge,
+        "host_devices": list_host_usb_devices(),
+    }
+
+
+def run_helper(args: list[str]) -> tuple[bool, str]:
+    cmd = [HELPER] + args
+    if os.geteuid() != 0:
+        cmd = ["pkexec"] + cmd
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or f"exit {r.returncode}").strip()
+            return False, err
+        return True, (r.stdout or "").strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def print_status() -> None:
+    s = collect_status()
+    mode_map = {m[0]: m[1] for m in MODES}
+    stat_cn = {
+        "Charging": "充电中",
+        "Discharging": "放电中",
+        "Full": "已充满",
+        "Not charging": "未充电",
+    }.get(s["batt_stat"], s["batt_stat"])
+
+    print(f"当前模式:     {mode_map.get(s['live_mode'], s['live_mode'])} ({s['live_mode']})")
+    print(f"电池状态:     {s['batt_cap']}% {stat_cn} | {s['batt_v']:.2f} V, {s['batt_i']:+.0f} mA ({s['batt_w']:+.2f} W) | {s['batt_temp']:.1f} °C")
+    if s["online"]:
+        print(f"USB 电源:     已接入 ({s['ctype']}) | {s['usb_v']:.2f} V, 实测 {s['usb_i']:.0f} mA, 限流 {s['icl']:.0f} mA")
+    else:
+        print("USB 电源:     未接入充电器")
+    print(f"端口角色:     usb_role={s['role']} | UDC={s['udc'] or '已断开'} (MaxPower={s['max_power']}mA)")
+    print(f"Type-C 状态:  power={s['typec_pr'] or '-'} | data={s['typec_dr'] or '-'}")
+    print(f"开关状态:     智能充电={'开' if s['charge_policy'] else '关'} | 9V PD快充={'开' if s['hv_charge'] else '关'} | OTG检测(cc_toggle)={'开' if s['cc_toggle'] else '关'} | OTG 5V升压={'开' if s['otg_boost'] else '关'}")
+    if s["host_devices"]:
+        print(f"USB 外设:     {', '.join(s['host_devices'])}")
+
+
+def run_gui() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, GLib, Gtk
+
+    class UsbModeApp(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id="org.haotian.UsbMode")
+            self.syncing = False
+            self.busy = False
+            self.radios: dict[str, Gtk.CheckButton] = {}
+
+        def do_activate(self):
+            win = self.props.active_window
+            if win:
+                win.present()
+                return
+
+            win = Adw.ApplicationWindow(application=self)
+            win.set_title("USB 模式与充电")
+            win.set_default_size(420, 740)
+
+            self.toast_overlay = Adw.ToastOverlay()
+            toolbar = Adw.ToolbarView()
+
+            header = Adw.HeaderBar()
+            refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic")
+            refresh_btn.set_tooltip_text("刷新状态")
+            refresh_btn.connect("clicked", lambda *_: self.refresh_ui())
+            header.pack_end(refresh_btn)
+            toolbar.add_top_bar(header)
+
+            page = Adw.PreferencesPage()
+
+            # Group 1: Live status
+            st_group = Adw.PreferencesGroup(
+                title="实时状态",
+                description="自动每 1.5 秒刷新当前充电功率与端口状态",
+            )
+            self.row_batt = Adw.ActionRow(title="电池与功率", subtitle="读取中...")
+            self.row_usb = Adw.ActionRow(title="USB 输入电源", subtitle="读取中...")
+            self.row_port = Adw.ActionRow(title="USB 端口与角色", subtitle="读取中...")
+            self.row_devs = Adw.ActionRow(title="已连接 USB 外设", subtitle="无")
+            st_group.add(self.row_batt)
+            st_group.add(self.row_usb)
+            st_group.add(self.row_port)
+            st_group.add(self.row_devs)
+            page.add(st_group)
+
+            # Group 2: Mode selector
+            mode_group = Adw.PreferencesGroup(
+                title="USB 调度模式",
+                description="如遇到充电与连接冲突，可在此手动切换端口模式",
+            )
+            first_radio = None
+            for key, title, subtitle in MODES:
+                row = Adw.ActionRow(title=title, subtitle=subtitle)
+                rb = Gtk.CheckButton()
+                if first_radio is None:
+                    first_radio = rb
+                else:
+                    rb.set_group(first_radio)
+                rb.connect("toggled", self.on_mode_toggled, key, title)
+                row.add_prefix(rb)
+                row.set_activatable_widget(rb)
+                mode_group.add(row)
+                self.radios[key] = rb
+            page.add(mode_group)
+
+            # Group 3: Independent switches
+            opt_group = Adw.PreferencesGroup(
+                title="高级开关",
+                description="按需微调快充电压与 Type-C OTG 被动外设检测",
+            )
+            self.sw_hv = Adw.SwitchRow(
+                title="9V PD 快充",
+                subtitle="允许向支持 9V PDO 的 PD 充电器申请 9V 快充（约 15W）",
+            )
+            self.sw_hv.connect("notify::active", self.on_hv_toggled)
+            opt_group.add(self.sw_hv)
+
+            self.sw_cc = Adw.SwitchRow(
+                title="OTG 被动外设检测（cc_toggle）",
+                subtitle="接无源鼠标/键盘/U盘时需开启；接充电宝或防反向充电建议关闭",
+            )
+            self.sw_cc.connect("notify::active", self.on_cc_toggled)
+            opt_group.add(self.sw_cc)
+
+            rebind_row = Adw.ActionRow(
+                title="重新触发 USB 连接枚举",
+                subtitle="电脑未识别或切换后异常时，免拔线重置 USB 接口",
+            )
+            rebind_btn = Gtk.Button(label="重新枚举")
+            rebind_btn.set_valign(Gtk.Align.CENTER)
+            rebind_btn.add_css_class("suggested-action")
+            rebind_btn.connect("clicked", self.on_rebind_clicked)
+            rebind_row.add_suffix(rebind_btn)
+            opt_group.add(rebind_row)
+
+            page.add(opt_group)
+
+            toolbar.set_content(page)
+            self.toast_overlay.set_child(toolbar)
+            win.set_content(self.toast_overlay)
+
+            self.refresh_ui()
+            GLib.timeout_add(1500, self.on_timer)
+            win.present()
+
+        def toast(self, msg: str):
+            self.toast_overlay.add_toast(Adw.Toast(title=msg, timeout=3))
+
+        def run_async(self, args: list[str], ok_msg: str):
+            if self.busy:
+                return
+            self.busy = True
+
+            def worker():
+                ok, err = run_helper(args)
+                GLib.idle_add(self.on_action_done, ok, ok_msg, err)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_action_done(self, ok: bool, ok_msg: str, err: str):
+            self.busy = False
+            if ok:
+                self.toast(ok_msg)
+            else:
+                self.toast(f"操作失败: {err}")
+            self.refresh_ui()
+            return False
+
+        def on_mode_toggled(self, btn, key: str, label: str):
+            if self.syncing or not btn.get_active():
+                return
+            self.run_async(["set-mode", key], f"已切换：{label}")
+
+        def on_hv_toggled(self, sw, _pspec):
+            if self.syncing:
+                return
+            val = "1" if sw.get_active() else "0"
+            self.run_async(["set-hv", val], "已开启 9V PD 快充" if val == "1" else "已限制为 5V 温和充电")
+
+        def on_cc_toggled(self, sw, _pspec):
+            if self.syncing:
+                return
+            val = "1" if sw.get_active() else "0"
+            self.run_async(["set-cc-toggle", val], "已开启 OTG CC 检测" if val == "1" else "已关闭 OTG CC 检测（纯受电）")
+
+        def on_rebind_clicked(self, _btn):
+            self.run_async(["rebind"], "已重新触发 USB 枚举")
+
+        def on_timer(self):
+            if not self.busy:
+                self.refresh_ui()
+            return True
+
+        def refresh_ui(self):
+            s = collect_status()
+            stat_cn = {
+                "Charging": "充电中",
+                "Discharging": "放电中",
+                "Full": "已充满",
+                "Not charging": "未充电",
+            }.get(s["batt_stat"], s["batt_stat"])
+
+            self.row_batt.set_subtitle(
+                f"{s['batt_cap']}% · {stat_cn} · {s['batt_w']:+.2f} W "
+                f"({s['batt_v']:.2f} V / {s['batt_i']:+.0f} mA · {s['batt_temp']:.1f} °C)"
+            )
+            if s["online"]:
+                self.row_usb.set_subtitle(
+                    f"已接入 ({s['ctype']}) · {s['usb_v']:.2f} V / 实测 {s['usb_i']:.0f} mA / 限流 {s['icl']:.0f} mA"
+                )
+            else:
+                self.row_usb.set_subtitle("未接入外部电源")
+
+            udc_txt = f"Gadget 已绑定 (MaxPower {s['max_power']}mA)" if s["udc"] else "数据接口已断开"
+            otg_txt = "OTG 5V 升压开启" if s["otg_boost"] else "OTG 升压关闭"
+            self.row_port.set_subtitle(f"角色: {s['role']} · {udc_txt} · {otg_txt}")
+
+            if s["host_devices"]:
+                self.row_devs.set_subtitle("\n".join(s["host_devices"]))
+            else:
+                self.row_devs.set_subtitle("无（仅在 USB OTG 主机模式下检测外设）")
+
+            self.syncing = True
+            rb = self.radios.get(s["live_mode"])
+            if rb and not rb.get_active():
+                rb.set_active(True)
+            if self.sw_hv.get_active() != s["hv_charge"]:
+                self.sw_hv.set_active(s["hv_charge"])
+            if self.sw_cc.get_active() != bool(s["cc_toggle"]):
+                self.sw_cc.set_active(bool(s["cc_toggle"]))
+            self.syncing = False
+
+    app = UsbModeApp()
+    return app.run([])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="小米 15 Pro (haotian) USB 模式与充电手动调度工具"
+    )
+    parser.add_argument("--gui", action="store_true", help="打开图形切换界面")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("status", help="查看当前 USB 与充电状态")
+    for k, title, _ in MODES:
+        sub.add_parser(k, help=f"切换到：{title}")
+    p_hv = sub.add_parser("hv", help="开关 9V PD 快充")
+    p_hv.add_argument("state", choices=["on", "off", "1", "0"])
+    p_cc = sub.add_parser("otg-cc", help="开关 OTG CC 被动外设检测 (cc_toggle)")
+    p_cc.add_argument("state", choices=["on", "off", "1", "0"])
+    sub.add_parser("rebind", help="重新枚举当前 USB 接口")
+
+    args = parser.parse_args()
+
+    if args.gui or (args.cmd is None and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))):
+        return run_gui()
+
+    if args.cmd is None or args.cmd == "status":
+        print_status()
+        return 0
+
+    if args.cmd in ("device", "charge", "host", "data-only"):
+        ok, err = run_helper(["set-mode", args.cmd])
+    elif args.cmd == "hv":
+        ok, err = run_helper(["set-hv", args.state])
+    elif args.cmd == "otg-cc":
+        ok, err = run_helper(["set-cc-toggle", args.state])
+    elif args.cmd == "rebind":
+        ok, err = run_helper(["rebind"])
+    else:
+        parser.print_help()
+        return 2
+
+    if not ok:
+        print(f"错误: {err}", file=sys.stderr)
+        return 1
+    print_status()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Xiaomi 15 Pro (haotian / SM8750) GNOME Resources wrapper
+# Enables Qualcomm Adreno 830 GPU name & 2-digit hwmon compatibility shim
+# backed by real kernel sysfs telemetry from haotian_sensors.ko.
+if [ -r /usr/local/lib/libhaotian-resources-gpu.so ]; then
+    export LD_PRELOAD="/usr/local/lib/libhaotian-resources-gpu.so${LD_PRELOAD:+:$LD_PRELOAD}"
+fi
+exec /usr/bin/resources "$@"

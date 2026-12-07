@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=USB & Charging Control
+Name[zh_CN]=USB 模式与充电
+Comment=Manually switch USB charging, PC connection, OTG host, and fast charge
+Comment[zh_CN]=手动切换 USB 充电、电脑连接、OTG 主机与 PD 快充
+Exec=/usr/local/bin/haotian-usb-mode --gui
+Icon=drive-harddisk-usb-symbolic
+Terminal=false
+Categories=Settings;System;HardwareSettings;

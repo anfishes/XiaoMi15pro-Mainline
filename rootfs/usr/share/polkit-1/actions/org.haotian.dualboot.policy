@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Xiaomi 15 Pro Mainline</vendor>
+  <action id="org.haotian.dualboot">
+    <description>Switch dual-boot target (Linux / Android)</description>
+    <description xml:lang="zh_CN">切换双系统启动目标（Linux / Android）</description>
+    <message>Authentication is required to switch the boot system.</message>
+    <message xml:lang="zh_CN">切换双系统需要管理员授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/haotian-dualboot-helper</annotate>
+  </action>
+</policyconfig>

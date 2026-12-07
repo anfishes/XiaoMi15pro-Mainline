@@ -1,22 +1,56 @@
 #!/usr/bin/env python3
-"""Ensure 5G mobile data connects reliably on cold boot (5G recovery first, 4G fallback).
+"""Ensure 5G mobile data connects reliably on cold boot (auto-APN + 5G recovery + 4G fallback).
 
-On Xiaomi 15 Pro (SM8750), dmail's first cold-boot WDS_START_NETWORK can race
-with its initial NAS voice-preference (2, 2) update and get stuck in a 30s
-timeout / QMI error 0x001a loop on 5G SA. Restarting dmail once after (2, 2)
-is settled clears the wedged WDS client and connects on 5G SA in <1s. Only if
-5G SA still fails after recovery does this fall back to temporary 4G LTE.
+1. Ensures Mainland China carrier MNCs missing from serviceproviders.xml
+   (e.g. CMCC 460-04/07/08/13, Unicom 460-06/09, Telecom 460-03/05, Broadnet 460-15)
+   get an auto-managed /etc/dmail/apn.toml once SIM home network is readable.
+2. On Xiaomi 15 Pro (SM8750), dmail's first cold-boot WDS_START_NETWORK can race
+   with its initial NAS voice-preference (2, 2) update and get stuck in a 30s
+   timeout / QMI error 0x001a loop on 5G SA. Restarting dmail once after (2, 2)
+   is settled clears the wedged WDS client and connects on 5G SA in <1s.
+3. Only if 5G SA still fails after recovery while registered does this fall back
+   to temporary 4G LTE (never modifies persistent NV/EFS).
 """
+import glob
+import os
 import socket
 import struct
 import subprocess
 import sys
 import time
 
+AUTO_HEADER = "# haotian-auto-apn"
+APN_FILE = "/etc/dmail/apn.toml"
+CN_APN_BY_MNC = {
+    0: "cmnet",
+    2: "cmnet",
+    4: "cmnet",
+    7: "cmnet",
+    8: "cmnet",
+    13: "cmnet",
+    1: "3gnet",
+    6: "3gnet",
+    9: "3gnet",
+    3: "ctnet",
+    5: "ctnet",
+    11: "ctnet",
+    15: "cbnet",
+}
+
 
 def log(msg):
     ts = time.strftime("%H:%M:%S")
     print(f"[{ts}] haotian-data-watchdog: {msg}", flush=True)
+
+
+def modem_state():
+    for p in glob.glob("/sys/class/remoteproc/remoteproc*"):
+        try:
+            if open(f"{p}/name").read().strip() == "modem":
+                return open(f"{p}/state").read().strip()
+        except Exception:
+            pass
+    return "missing"
 
 
 def dmail_prop(iface, prop):
@@ -30,25 +64,6 @@ def dmail_prop(iface, prop):
         return ""
 
 
-def wait_connected(seconds):
-    for i in range(1, seconds + 1):
-        enabled = dmail_prop("org.dmail.Data1", "Enabled")
-        state = dmail_prop("org.dmail.Data1", "State")
-        tech = dmail_prop("org.dmail.Modem1", "Technology")
-        if '"connected"' in state:
-            return True, enabled, state, tech, i
-        if "false" in enabled and i >= 8:
-            return False, enabled, state, tech, i
-        time.sleep(1.0)
-    return (
-        False,
-        dmail_prop("org.dmail.Data1", "Enabled"),
-        dmail_prop("org.dmail.Data1", "State"),
-        dmail_prop("org.dmail.Modem1", "Technology"),
-        seconds,
-    )
-
-
 def find_nas_port():
     out = subprocess.check_output(["qrtr-lookup"], text=True)
     for line in out.splitlines()[1:]:
@@ -60,6 +75,91 @@ def find_nas_port():
 
 def tlv(t, val):
     return struct.pack("<BH", t, len(val)) + val
+
+
+def parse_tlvs(buf):
+    res = {}
+    i = 0
+    while i + 3 <= len(buf):
+        t, l = struct.unpack_from("<BH", buf, i)
+        res[t] = buf[i + 3 : i + 3 + l]
+        i += 3 + l
+    return res
+
+
+def ensure_china_apn():
+    """Update /etc/dmail/apn.toml if absent or auto-managed; return True if changed."""
+    if os.path.exists(APN_FILE):
+        try:
+            with open(APN_FILE, "r", encoding="utf-8") as f:
+                if f.readline().strip() != AUTO_HEADER:
+                    return False
+        except Exception:
+            return False
+
+    try:
+        nas_port = find_nas_port()
+        s = socket.socket(42, socket.SOCK_DGRAM, 0)
+        s.settimeout(3.0)
+        s.sendto(struct.pack("<BHHH", 0, 1, 0x0025, 0), (0, nas_port))
+        while True:
+            d, _ = s.recvfrom(4096)
+            if len(d) >= 7:
+                fl, rtx, rmid, rl = struct.unpack_from("<BHHH", d, 0)
+                if fl == 2 and rtx == 1 and rmid == 0x0025:
+                    tlvs = parse_tlvs(d[7 : 7 + rl])
+                    break
+        if 0x01 not in tlvs or len(tlvs[0x01]) < 4:
+            return False
+        mcc, mnc = struct.unpack_from("<HH", tlvs[0x01], 0)
+        if mcc == 460 and mnc in CN_APN_BY_MNC:
+            apn = CN_APN_BY_MNC[mnc]
+            content = f'{AUTO_HEADER}\napn = "{apn}"\n'
+            old = open(APN_FILE, "r", encoding="utf-8").read() if os.path.exists(APN_FILE) else None
+            if old != content:
+                os.makedirs(os.path.dirname(APN_FILE), exist_ok=True)
+                with open(APN_FILE, "w", encoding="utf-8") as f:
+                    f.write(content)
+                log(f"configured auto-APN for PLMN {mcc}-{mnc:02d}: {apn}")
+                return True
+        elif mcc not in (0, 0xFFFF, 460) and os.path.exists(APN_FILE):
+            os.remove(APN_FILE)
+            log(f"removed auto-APN for non-CN PLMN {mcc}-{mnc:02d}")
+            return True
+    except Exception as e:
+        log(f"auto-APN check error: {e}")
+    return False
+
+
+def wait_connected(seconds):
+    apn_checked = False
+    for i in range(1, seconds + 1):
+        enabled = dmail_prop("org.dmail.Data1", "Enabled")
+        state = dmail_prop("org.dmail.Data1", "State")
+        tech = dmail_prop("org.dmail.Modem1", "Technology")
+        reg = dmail_prop("org.dmail.Modem1", "State")
+        if '"connected"' in state:
+            if not apn_checked:
+                ensure_china_apn()
+            return True, enabled, state, tech, reg, i
+        if not apn_checked and '"registered"' in reg:
+            apn_checked = True
+            if ensure_china_apn():
+                log("restarting dmail to apply auto-APN")
+                subprocess.run(["systemctl", "restart", "dmail.service"], check=False)
+        if "false" in enabled and i >= 8:
+            return False, enabled, state, tech, reg, i
+        if '"no-sim"' in reg and i >= 8:
+            return False, enabled, state, tech, reg, i
+        time.sleep(1.0)
+    return (
+        False,
+        dmail_prop("org.dmail.Data1", "Enabled"),
+        dmail_prop("org.dmail.Data1", "State"),
+        dmail_prop("org.dmail.Modem1", "Technology"),
+        dmail_prop("org.dmail.Modem1", "State"),
+        seconds,
+    )
 
 
 def set_temp_lte():
@@ -77,21 +177,36 @@ def set_temp_lte():
 
 
 def main():
-    # Stage 1: Wait up to 15s for native 5G connection on cold boot
-    ok, enabled, state, tech, elapsed = wait_connected(15)
+    ms = modem_state()
+    if ms != "running":
+        log(f"modem remoteproc state={ms}; re-running haotian-modem-init")
+        subprocess.run(["systemctl", "restart", "haotian-modem-init.service"], check=False)
+        subprocess.run(["systemctl", "restart", "dmail.service"], check=False)
+
+    # Stage 1: Wait up to 20s for native 5G connection on cold boot (exits immediately once connected)
+    ok, enabled, state, tech, reg, elapsed = wait_connected(20)
     if ok:
         log(f"connected on cold boot after {elapsed}s (tech={tech})")
         return 0
     if "true" not in enabled:
         log(f"mobile data disabled (enabled={enabled}); exiting")
         return 0
+    if '"no-sim"' in reg:
+        log("no SIM inserted; exiting")
+        return 0
 
-    # Stage 2: 5G recovery — restart dmail once (now that voice pref (2,2) is settled)
-    log(f"not connected after {elapsed}s (state={state} tech={tech}); restarting dmail to recover 5G")
+    # Stage 2: 5G recovery — ensure auto-APN and restart dmail once (clears wedged initial WDS client)
+    ensure_china_apn()
+    log(f"not connected after {elapsed}s (reg={reg} state={state} tech={tech}); restarting dmail to recover 5G")
     subprocess.run(["systemctl", "restart", "dmail.service"], check=False)
-    ok, enabled, state, tech, elapsed = wait_connected(12)
+    ok, enabled, state, tech, reg, elapsed = wait_connected(15)
     if ok:
         log(f"5G recovery succeeded after {elapsed}s (tech={tech})")
+        return 0
+
+    # Only fall back to temporary 4G LTE if modem IS registered yet PDU session failed
+    if '"registered"' not in reg:
+        log(f"modem not registered (reg={reg} tech={tech}); skipping LTE fallback")
         return 0
 
     # Stage 3: Last-resort fallback to temporary 4G LTE if 5G cell still refuses PDU session

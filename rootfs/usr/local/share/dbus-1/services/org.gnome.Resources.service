@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.gnome.Resources
+Exec=/usr/local/bin/resources --gapplication-service

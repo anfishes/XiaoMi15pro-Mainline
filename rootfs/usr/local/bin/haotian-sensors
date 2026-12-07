@@ -1,0 +1,95 @@
+#!/bin/sh
+# Concise Xiaomi 15 Pro (haotian / SM8750) hardware & sensor status report
+set -eu
+
+echo "=== Xiaomi 15 Pro (SM8750) Thermal & Power Sensors ==="
+if command -v sensors >/dev/null 2>&1; then
+    sensors haotian_soc-isa-0000 coretemp-isa-0000 adreno830-virtual-0 bq27z561_0-i2c-3-55 xiaomi_mca_usb-virtual-0 ath12k_hwmon-pci-0100 2>/dev/null \
+        || sensors haotian_soc-isa-0000 coretemp-isa-0000 bq27z561_0-i2c-3-55 xiaomi_mca_usb-virtual-0 ath12k_hwmon-pci-0100 2>/dev/null \
+        || sensors
+fi
+
+echo "=== CPU / GPU Clocks & Telemetry ==="
+for c in 0 6; do
+    f="/sys/devices/system/cpu/cpu${c}/cpufreq"
+    if [ -r "$f/scaling_cur_freq" ]; then
+        cur=$(( $(cat "$f/scaling_cur_freq") / 1000 ))
+        max=$(( $(cat "$f/scaling_max_freq") / 1000 ))
+        gov="$(cat "$f/scaling_governor")"
+        label="Oryon-M (CPU0-5)"
+        [ "$c" = "6" ] && label="Oryon-L (CPU6-7)"
+        printf "  %-18s %4d / %4d MHz  (%s)\n" "$label" "$cur" "$max" "$gov"
+    fi
+done
+if [ -r /sys/class/devfreq/3d00000.gpu/cur_freq ]; then
+    gcur=$(( $(cat /sys/class/devfreq/3d00000.gpu/cur_freq) / 1000000 ))
+    gmax=$(( $(cat /sys/class/devfreq/3d00000.gpu/max_freq) / 1000000 ))
+    ggov="$(cat /sys/class/devfreq/3d00000.gpu/governor)"
+    gbusy="$(cat /sys/class/drm/card1/device/gpu_busy_percent 2>/dev/null || echo N/A)"
+    printf "  %-18s %4d / %4d MHz  (%s, load: %s%%)\n" "Adreno 830 GPU" "$gcur" "$gmax" "$ggov" "$gbusy"
+fi
+if [ -r /sys/class/drm/card1/device/mem_info_vram_used ] && [ -r /sys/class/drm/card1/device/mem_info_vram_total ]; then
+    vused="$(awk '{ printf "%.2f GiB", $1 / 1073741824 }' /sys/class/drm/card1/device/mem_info_vram_used)"
+    vtot="$(awk '{ printf "%.2f GiB", $1 / 1073741824 }' /sys/class/drm/card1/device/mem_info_vram_total)"
+    printf "  %-18s %s / %s (UMA GEM)\n" "GPU Video Memory" "$vused" "$vtot"
+fi
+
+echo "=== Memory (LPDDR5X-8533) ==="
+awk '
+    /^MemTotal:/     { tot = $2 }
+    /^MemAvailable:/ { avail = $2 }
+    /^Cached:/       { cached = $2 }
+    END {
+        used = tot - avail
+        phys = (tot <= 8388608) ? 8 : (tot <= 12582912) ? 12 : (tot <= 16777216) ? 16 : 24
+        printf "  %-18s %d GB LPDDR5X @ 8533 MT/s (PoP, Synchronous)\n", "Hardware", phys
+        printf "  %-18s %.2f / %.2f GiB used (%.2f GiB cached)\n", "Linux Usage", used/1048576, tot/1048576, cached/1048576
+    }
+' /proc/meminfo 2>/dev/null || true
+
+if command -v python3 >/dev/null 2>&1; then
+    echo "=== Motion / Light / Proximity (steinerd) ==="
+    python3 - <<'PYEOF' 2>/dev/null || true
+import time
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+claimed = []
+for s in ("accel", "gyro", "compass", "light", "proximity", "orientation"):
+    try:
+        bus.call_sync("org.steinerd", "/org/steinerd", "org.steinerd.Sensors1",
+                      "Claim", GLib.Variant("(s)", (s,)), None,
+                      Gio.DBusCallFlags.NONE, 1500, None)
+        claimed.append(s)
+    except Exception:
+        pass
+time.sleep(0.4)
+props = bus.call_sync("org.steinerd", "/org/steinerd", "org.freedesktop.DBus.Properties",
+                      "GetAll", GLib.Variant("(s)", ("org.steinerd.Sensors1",)), None,
+                      Gio.DBusCallFlags.NONE, 1500, None).unpack()[0]
+for s in claimed:
+    try:
+        bus.call_sync("org.steinerd", "/org/steinerd", "org.steinerd.Sensors1",
+                      "Release", GLib.Variant("(s)", (s,)), None,
+                      Gio.DBusCallFlags.NONE, 1500, None)
+    except Exception:
+        pass
+
+if "Acceleration" in props:
+    x, y, z = props["Acceleration"]
+    print(f"  Acceleration:  ({x:+.2f}, {y:+.2f}, {z:+.2f}) m/s^2")
+if "RotationRate" in props:
+    x, y, z = props["RotationRate"]
+    print(f"  Gyroscope:     ({x:+.3f}, {y:+.3f}, {z:+.3f}) rad/s")
+if "Heading" in props:
+    h = props["Heading"]
+    acc = props.get("HeadingAccuracy", 0)
+    print(f"  Compass:       {h:.1f} deg (accuracy={acc})" if h >= 0 else f"  Compass:       uncalibrated (move device in figure-8)")
+if "Light" in props:
+    print(f"  Ambient Light: {props['Light']:.1f} lux")
+if "Near" in props:
+    print(f"  Proximity:     {'Near' if props['Near'] else 'Clear'}")
+if "Orientation" in props:
+    print(f"  Orientation:   {props['Orientation']}")
+PYEOF
+fi

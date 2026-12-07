@@ -1,0 +1,6 @@
+# Samsung S5KJN1 (Xiaomi 15 Pro rear ultrawide camera).
+# Mainline s5kjn1.c shifts V4L2_CID_ANALOGUE_GAIN left by 5 bits (1..64 -> 1x..64x).
+black = 64
+white = 1000
+analogue_gain = { m0 = 1, c0 = 0, m1 = 0, c1 = 1 }
+max_gain = 16

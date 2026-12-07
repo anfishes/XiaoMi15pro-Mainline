@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Reboot to Android
+Name[zh_CN]=一键重启到 Android
+Comment=Switch boot_a to stock Android and reboot
+Comment[zh_CN]=校验并切回原厂 Android 系统后重启
+Exec=/usr/local/bin/haotian-dualboot android --reboot --desktop
+Icon=system-reboot
+Terminal=false
+Categories=System;

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Xiaomi 15 Pro Mainline</vendor>
+  <action id="org.haotian.usbmode">
+    <description>Switch USB mode and charging settings</description>
+    <description xml:lang="zh_CN">切换 USB 模式与充电设置</description>
+    <message>Authentication is required to change USB mode.</message>
+    <message xml:lang="zh_CN">切换 USB 模式需要管理员授权。</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/haotian-usb-mode-helper</annotate>
+  </action>
+</policyconfig>

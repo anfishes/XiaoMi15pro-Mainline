@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Privileged helper for Xiaomi 15 Pro (haotian) USB mode & charging control.
+# Invoked by haotian-usb-mode (via pkexec) and haotian-usb-mode.service.
+set -euo pipefail
+
+PSY="/sys/class/power_supply/xiaomi-mca-usb"
+MCA_PARAM="/sys/module/xiaomi_mca/parameters"
+ROLE_FILE="/sys/class/usb_role/a600000.usb-role-switch/role"
+TYPEC_DATA_ROLE="/sys/class/typec/port0/data_role"
+GADGET="/sys/kernel/config/usb_gadget/phone"
+UDC_NAME="a600000.usb"
+STATE_DIR="/var/lib/haotian-usb"
+STATE_FILE="$STATE_DIR/config"
+
+# Default configuration
+MODE="device"
+HV_CHARGE="1"
+CC_TOGGLE="0"
+
+load_state() {
+    if [[ -f "$STATE_FILE" ]]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                MODE)
+                    case "$v" in
+                        device|charge|host|data-only) MODE="$v" ;;
+                    esac ;;
+                HV_CHARGE)
+                    [[ "$v" == "0" || "$v" == "1" ]] && HV_CHARGE="$v" ;;
+                CC_TOGGLE)
+                    [[ "$v" == "0" || "$v" == "1" ]] && CC_TOGGLE="$v" ;;
+            esac
+        done < "$STATE_FILE"
+    fi
+}
+
+save_state() {
+    mkdir -p "$STATE_DIR"
+    cat > "$STATE_FILE.tmp" <<EOF
+MODE=$MODE
+HV_CHARGE=$HV_CHARGE
+CC_TOGGLE=$CC_TOGGLE
+EOF
+    chmod 644 "$STATE_FILE.tmp"
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+write_sysfs() {
+    local path="$1"
+    local val="$2"
+    if [[ -w "$path" ]]; then
+        local cur
+        cur="$(tr -d '\n' < "$path" 2>/dev/null || true)"
+        if [[ "$cur" == "$val" ]] || \
+           [[ "$val" == "1" && "$cur" == "Y" ]] || \
+           [[ "$val" == "0" && "$cur" == "N" ]]; then
+            return 0
+        fi
+        printf '%s' "$val" > "$path" 2>/dev/null || true
+    fi
+}
+
+set_mca_charging() {
+    local enable="$1"
+    local hv="$2"
+    if [[ "$enable" == "1" ]]; then
+        write_sysfs "$MCA_PARAM/charge_policy" 1
+        write_sysfs "$MCA_PARAM/charge_current" 1
+        write_sysfs "$MCA_PARAM/hv_charge" "$hv"
+    else
+        write_sysfs "$MCA_PARAM/hv_charge" 0
+        write_sysfs "$MCA_PARAM/charge_current" 0
+        write_sysfs "$MCA_PARAM/charge_policy" 0
+        write_sysfs "$PSY/constant_charge_current" 0
+        write_sysfs "$PSY/input_current_limit" 100000
+    fi
+}
+
+unbind_gadget() {
+    if [[ -w "$GADGET/UDC" ]]; then
+        local cur
+        cur="$(tr -d '\n' < "$GADGET/UDC" 2>/dev/null || true)"
+        if [[ -n "$cur" ]]; then
+            # ConfigFS UDC requires writing a newline (1 byte), not 0 bytes!
+            printf '\n' > "$GADGET/UDC" 2>/dev/null || true
+        fi
+    fi
+}
+
+bind_gadget() {
+    [[ -d "$GADGET" ]] || return 0
+    local i
+    # Wait for dwc3 to finish tearing down xhci and re-registering the UDC.
+    for i in $(seq 1 25); do
+        if [[ -e "/sys/class/udc/$UDC_NAME" ]]; then
+            break
+        fi
+        sleep 0.1
+    done
+
+    local cur
+    cur="$(tr -d '\n' < "$GADGET/UDC" 2>/dev/null || true)"
+    if [[ "$cur" == "$UDC_NAME" ]]; then
+        local mp
+        mp="$(tr -d '\n' < "$GADGET/configs/c.1/MaxPower" 2>/dev/null || echo 0)"
+        if [[ "$mp" -ge 500 ]]; then
+            return 0
+        fi
+        # Rebind once so MaxPower upgrades from 100mA to 500mA.
+        printf '\n' > "$GADGET/UDC" 2>/dev/null || true
+        sleep 0.2
+    fi
+
+    write_sysfs "$GADGET/configs/c.1/MaxPower" 500
+
+    for i in $(seq 1 15); do
+        if printf '%s' "$UDC_NAME" > "$GADGET/UDC" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.15
+    done
+    echo "haotian-usb-mode-helper: warning: failed to bind UDC $UDC_NAME" >&2
+    return 1
+}
+
+apply_current_config() {
+    case "$MODE" in
+        device)
+            write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+            write_sysfs "$ROLE_FILE" "device"
+            set_mca_charging 1 "$HV_CHARGE"
+            bind_gadget || true
+            ;;
+        data-only)
+            write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+            write_sysfs "$ROLE_FILE" "device"
+            set_mca_charging 0 0
+            bind_gadget || true
+            ;;
+        charge)
+            unbind_gadget
+            write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+            write_sysfs "$ROLE_FILE" "device"
+            set_mca_charging 1 "$HV_CHARGE"
+            ;;
+        host)
+            unbind_gadget
+            write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+            write_sysfs "$ROLE_FILE" "host"
+            # If attached to a PD hub/dock, request USB data host swap (harmless if unsupported).
+            write_sysfs "$TYPEC_DATA_ROLE" "host"
+            set_mca_charging 1 "$HV_CHARGE"
+            ;;
+    esac
+}
+
+load_state
+
+cmd="${1:-}"
+arg="${2:-}"
+
+case "$cmd" in
+    set-mode)
+        case "$arg" in
+            device|data-only|charge)
+                MODE="$arg"
+                CC_TOGGLE="0"
+                ;;
+            host)
+                MODE="host"
+                CC_TOGGLE="1"
+                ;;
+            *)
+                echo "Invalid mode: $arg (expected: device|charge|host|data-only)" >&2
+                exit 2 ;;
+        esac
+        save_state
+        apply_current_config
+        ;;
+    set-hv)
+        case "$arg" in
+            1|on|true) HV_CHARGE="1" ;;
+            0|off|false) HV_CHARGE="0" ;;
+            *) echo "Invalid value for set-hv: $arg" >&2; exit 2 ;;
+        esac
+        save_state
+        if [[ "$MODE" != "data-only" ]]; then
+            set_mca_charging 1 "$HV_CHARGE"
+        fi
+        ;;
+    set-cc-toggle)
+        case "$arg" in
+            1|on|true) CC_TOGGLE="1" ;;
+            0|off|false) CC_TOGGLE="0" ;;
+            *) echo "Invalid value for set-cc-toggle: $arg" >&2; exit 2 ;;
+        esac
+        save_state
+        write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+        ;;
+    rebind)
+        if [[ "$MODE" == "device" || "$MODE" == "data-only" ]]; then
+            unbind_gadget
+            sleep 0.25
+            write_sysfs "$ROLE_FILE" "device"
+            bind_gadget || true
+        else
+            apply_current_config
+        fi
+        ;;
+    boot-apply)
+        # Wait briefly for xiaomi-mca-usb to probe after ADSP charger_pd is ready.
+        for _ in $(seq 1 40); do
+            [[ -d "$PSY" ]] && break
+            sleep 0.25
+        done
+        apply_current_config
+        ;;
+    udev-sync)
+        # Respect user's saved cc_toggle and charging policy when xiaomi-mca-usb appears.
+        [[ -d "$PSY" ]] || exit 0
+        write_sysfs "$PSY/cc_toggle" "$CC_TOGGLE"
+        if [[ "$MODE" == "data-only" ]]; then
+            set_mca_charging 0 0
+        else
+            set_mca_charging 1 "$HV_CHARGE"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {set-mode <device|charge|host|data-only>|set-hv <0|1>|set-cc-toggle <0|1>|rebind|boot-apply|udev-sync}" >&2
+        exit 2 ;;
+esac

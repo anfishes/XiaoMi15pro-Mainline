@@ -1,0 +1,16 @@
+[Match]
+Name=usb0
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Address=10.77.71.2/30
+DHCPServer=yes
+KeepConfiguration=static
+
+[DHCPServer]
+PoolOffset=1
+PoolSize=1
+EmitRouter=no
+EmitDNS=no

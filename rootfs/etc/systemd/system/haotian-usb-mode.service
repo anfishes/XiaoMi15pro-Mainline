@@ -1,0 +1,12 @@
+[Unit]
+Description=Xiaomi 15 Pro (haotian) USB Mode & Charging Policy Restore
+After=local-fs.target systemd-modules-load.service
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/haotian-usb-mode-helper boot-apply
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Xiaomi 15 Pro (haotian) SM8750 Power Profiles Daemon
+Before=denial.service multi-user.target
+After=dbus-broker.service systemd-udevd.service
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.UPower.PowerProfiles
+ExecStart=/usr/local/libexec/haotian-power-profilesd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

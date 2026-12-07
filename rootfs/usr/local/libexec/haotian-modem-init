@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ordered cold-boot bring-up for Xiaomi 15 Pro (SM8750) IPA + QWES + Modem + DDS
+# Ordered cold-boot bring-up for Xiaomi 15 Pro (SM8750) IPA + QWES + RMTFS + Modem + DDS + Auto-APN
 set -euo pipefail
 
 LOG_FILE="/var/log/haotian-modem.log"
@@ -43,10 +43,8 @@ if ! qrtr_has 1059; then
 fi
 log "qwes-bridge (QRTR 1059) ready"
 
-# 3. Start read-only rmtfs + tqftpserv and wait for QRTR service 14
+# 3. Wait for read-only rmtfs (QRTR 14); systemd Requires/After starts rmtfs & tqftpserv first
 if [[ -e /dev/qcom_rmtfs_mem1 ]]; then
-    log "starting rmtfs.service and tqftpserv.service"
-    systemctl start rmtfs.service tqftpserv.service
     for _ in $(seq 1 50); do
         qrtr_has 14 && break
         sleep 0.2
@@ -95,6 +93,6 @@ else
     log "WARNING: rmnet_ipa0 did not appear within 10s"
 fi
 
-# 6. Wait for modem DSD service, ensure DDS = Primary (1), and wait for 5G/LTE PS attach
+# 6. Wait for modem DSD/NAS services, ensure DDS = Primary (1), and configure China carrier APN if needed
 /usr/local/libexec/haotian-dds-fix
 log "=== ordered modem bring-up complete ==="

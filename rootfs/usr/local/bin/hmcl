@@ -1,0 +1,31 @@
+#!/bin/bash
+# Xiaomi 15 Pro (haotian) HMCL GPU acceleration wrapper.
+# JavaFX 21's Linux X11GLFactory hardware qualifier rejects Mesa freedreno
+# (Adreno 830) by vendor string and falls back to CPU SWPipeline.
+# Passing -Dprism.forceGPU=true enables full Adreno 830 OpenGL 4.6 ES2Pipeline.
+
+HMCL_JAR="/usr/share/java/hmcl/hmcl.jar"
+if [[ ! -f "$HMCL_JAR" ]]; then
+    echo "hmcl: $HMCL_JAR not found (install hmcl package first)" >&2
+    exit 127
+fi
+
+if [[ "${1:-}" != "-p" ]]; then
+    WORKDIR="${XDG_CONFIG_HOME:-$HOME/.config}/hmcl"
+    mkdir -p "$WORKDIR"
+    cd "$WORKDIR"
+    [[ -e hmcl.json ]] || touch hmcl.json
+fi
+
+JAVA_OPTS=()
+has_force_gpu=0
+for arg in "$@"; do
+    case "$arg" in
+        -Dprism.forceGPU=*) has_force_gpu=1 ;;
+    esac
+done
+if [[ "$has_force_gpu" -eq 0 ]]; then
+    JAVA_OPTS+=("-Dprism.forceGPU=true")
+fi
+
+exec /usr/bin/java "${JAVA_OPTS[@]}" "$@" -jar "$HMCL_JAR"

@@ -1,1 +1,1 @@
-ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="xiaomi-mca-usb", RUN+="/usr/local/libexec/haotian-usb-charge"
+ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="xiaomi-mca-usb", RUN+="/usr/local/libexec/haotian-usb-charge"

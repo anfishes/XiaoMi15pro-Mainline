@@ -1,0 +1,68 @@
+#!/bin/sh
+# Xiaomi 15 Pro (haotian / SM8750) udevadm wrapper
+# Transparently delegates all normal calls to /usr/bin/udevadm.
+# On ARM64 DeviceTree systems without SMBIOS/DMI, provides standard systemd
+# dmi_memory_id properties for `udevadm info -p /sys/devices/virtual/dmi/id`
+# (used by GNOME Resources and other hardware monitors for RAM specs).
+
+is_dmi_query=0
+prev=""
+for arg in "$@"; do
+    case "$arg" in
+        /sys/devices/virtual/dmi/id|/devices/virtual/dmi/id)
+            case "$prev" in
+                -p|--path) is_dmi_query=1 ;;
+            esac
+            ;;
+        --path=/sys/devices/virtual/dmi/id|--path=/devices/virtual/dmi/id)
+            is_dmi_query=1
+            ;;
+    esac
+    prev="$arg"
+done
+
+if [ "$1" = "info" ] && [ "$is_dmi_query" = "1" ]; then
+    real_out="$(/usr/bin/udevadm "$@" 2>/dev/null || true)"
+    case "$real_out" in
+        *MEMORY_ARRAY_NUM_DEVICES=*)
+            printf '%s\n' "$real_out"
+            exit 0
+            ;;
+    esac
+
+    # Dynamically derive physical LPDDR5X package size (12 GB / 16 GB SKU)
+    mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || echo 15000000)"
+    if [ "$mem_kb" -le 8388608 ]; then
+        phys_bytes=8589934592
+    elif [ "$mem_kb" -le 12582912 ]; then
+        phys_bytes=12884901888
+    elif [ "$mem_kb" -le 16777216 ]; then
+        phys_bytes=17179869184
+    else
+        phys_bytes=25769803776
+    fi
+
+    cat <<EOF
+P: /devices/virtual/dmi/id
+E: DEVPATH=/devices/virtual/dmi/id
+E: SUBSYSTEM=dmi
+E: MEMORY_ARRAY_LOCATION=System Board Or Motherboard
+E: MEMORY_ARRAY_NUM_DEVICES=1
+E: MEMORY_ARRAY_MAX_CAPACITY=${phys_bytes}
+E: MEMORY_DEVICE_0_PRESENT=1
+E: MEMORY_DEVICE_0_SIZE=${phys_bytes}
+E: MEMORY_DEVICE_0_FORM_FACTOR=Row of chips
+E: MEMORY_DEVICE_0_LOCATOR=LPDDR5X-PoP
+E: MEMORY_DEVICE_0_BANK_LOCATOR=SM8750 Quad-Channel 64-bit
+E: MEMORY_DEVICE_0_TYPE=LPDDR5X
+E: MEMORY_DEVICE_0_TYPE_DETAIL=Synchronous
+E: MEMORY_DEVICE_0_SPEED_MTS=8533
+E: MEMORY_DEVICE_0_CONFIGURED_SPEED_MTS=8533
+E: MEMORY_DEVICE_0_TOTAL_WIDTH=64
+E: MEMORY_DEVICE_0_DATA_WIDTH=64
+E: MEMORY_DEVICE_0_MANUFACTURER=Xiaomi / Qualcomm SM8750
+EOF
+    exit 0
+fi
+
+exec /usr/bin/udevadm "$@"

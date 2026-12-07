@@ -1,0 +1,34 @@
+#!/bin/sh
+# Enrich lscpu summary output on Xiaomi 15 Pro (SM8750 / Oryon) so GNOME Resources
+# and CLI users see the full SoC model name, socket count (1), and physical core count (8).
+# Machine-readable modes (-J/-p/-e/-C/etc.) pass directly through to /usr/bin/lscpu.
+
+for arg in "$@"; do
+    case "$arg" in
+        -J|--json|-p*|--parse*|-e*|--extended*|-C*|--caches*|-V|--version|-h|--help)
+            exec /usr/bin/lscpu "$@"
+            ;;
+    esac
+done
+
+exec /usr/bin/lscpu "$@" | awk '
+/^Model name:[ \t]+Oryon$/ {
+    print "Model name:                              Qualcomm Snapdragon 8 Elite (SM8750 / Oryon)"
+    next
+}
+/^型号名称：[ \t]+Oryon$/ {
+    print "型号名称：                               Qualcomm Snapdragon 8 Elite (SM8750 / Oryon)"
+    next
+}
+/^Socket\(s\):[ \t]+-$/ {
+    print "Core(s) per socket:                      8"
+    print "Socket(s):                               1"
+    next
+}
+/^座：[ \t]+-$/ {
+    print "每个座的核数：                           8"
+    print "座：                                     1"
+    next
+}
+{ print }
+'
